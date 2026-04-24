@@ -15,6 +15,7 @@ const heartbeatInterval = 5 * time.Second
 
 type ChatMsg struct {
 	From    uint16
+	Time    time.Time
 	Content string
 }
 
@@ -58,6 +59,15 @@ func (n *Node) ID() uint16    { return n.id }
 func (n *Node) Port() uint16  { return n.port }
 func (n *Node) Peers() []Peer { return n.peers.All() }
 
+func (n *Node) Connect(addrStr string) error {
+	addr, err := ResolveAddr(addrStr)
+	if err != nil {
+		return err
+	}
+	n.sendHello(addr)
+	return nil
+}
+
 func (n *Node) ChatMessages() []ChatMsg {
 	n.chatMu.Lock()
 	defer n.chatMu.Unlock()
@@ -73,7 +83,7 @@ func (n *Node) BroadcastChat(content string) {
 
 	// Add to own chat
 	n.chatMu.Lock()
-	n.chatMsgs = append(n.chatMsgs, ChatMsg{From: n.id, Content: content})
+	n.chatMsgs = append(n.chatMsgs, ChatMsg{From: n.id, Time: time.Now(), Content: content})
 	if len(n.chatMsgs) > 200 {
 		n.chatMsgs = n.chatMsgs[len(n.chatMsgs)-200:]
 	}
@@ -102,7 +112,9 @@ func (n *Node) Start(bootstrap string) {
 	go n.recvLoop()
 	go n.heartbeatLoop()
 	go n.cleanLoop()
-	go n.bootstrapLoop()
+	if n.bootstrap.Type != 0 {
+		go n.bootstrapLoop()
+	}
 }
 
 func (n *Node) Stop() {
@@ -231,19 +243,17 @@ func (n *Node) handleChat(data []byte, remote *net.UDPAddr) bool {
 
 	// Add to chat history
 	n.chatMu.Lock()
-	n.chatMsgs = append(n.chatMsgs, ChatMsg{From: senderID, Content: content})
+	n.chatMsgs = append(n.chatMsgs, ChatMsg{From: senderID, Time: time.Now(), Content: content})
 	if len(n.chatMsgs) > 200 {
 		n.chatMsgs = n.chatMsgs[len(n.chatMsgs)-200:]
 	}
 	n.chatMu.Unlock()
 
-	// Relay
+	// Relay to all peers; bloom filter dedups the echo
 	if hops < MaxRelayHops {
 		relay := EncodeChat(senderID, msgID, hops+1, content)
 		for _, p := range n.peers.All() {
-			if p.ID != senderID {
-				n.sendTo(relay, p.Addr)
-			}
+			n.sendTo(relay, p.Addr)
 		}
 	}
 
@@ -283,9 +293,6 @@ func (n *Node) cleanLoop() {
 }
 
 func (n *Node) bootstrapLoop() {
-	if n.bootstrap.Type == 0 {
-		return
-	}
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {

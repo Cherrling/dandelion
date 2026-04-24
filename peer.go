@@ -18,10 +18,6 @@ type Peer struct {
 	LastSeen  time.Time
 }
 
-func (p Peer) Key() string {
-	return p.Addr.String()
-}
-
 type PeerManager struct {
 	mu    sync.RWMutex
 	peers map[string]*Peer // keyed by addr string
@@ -72,12 +68,6 @@ func (pm *PeerManager) All() []Peer {
 		return peers[i].FirstSeen.Before(peers[j].FirstSeen)
 	})
 	return peers
-}
-
-func (pm *PeerManager) Count() int {
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-	return len(pm.peers)
 }
 
 // Addrs returns all peer addresses (for gossiping).

@@ -10,17 +10,17 @@ import (
 )
 
 var (
-	headerStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
-	peerStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
-	cmdStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("120"))
-	helpStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
-	errorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
-	inputStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
-	promptStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("120")).Bold(true)
-	chatYouStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("120"))
+	headerStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
+	peerStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	cmdStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("120"))
+	helpStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	errorStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
+	inputStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
+	promptStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("120")).Bold(true)
+	chatYouStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("120"))
 	chatPeerStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
 	chatTimeStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
-	dividerStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
+	dividerStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
 
 	boxStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -88,6 +88,17 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "pgup":
+		m.chatOffset += 4
+		return m, nil
+
+	case "pgdown":
+		m.chatOffset -= 4
+		if m.chatOffset < 0 {
+			m.chatOffset = 0
+		}
+		return m, nil
+
 	default:
 		if len(msg.String()) == 1 {
 			m.input += msg.String()
@@ -123,12 +134,22 @@ func (m model) executeCommand(cmd string) (tea.Model, tea.Cmd) {
 	case "/h", "/help":
 		m.output = strings.Join([]string{
 			helpStyle.Render("commands:"),
+			cmdStyle.Render("  /connect <addr>") + "  connect to peer",
 			cmdStyle.Render("  /peers, /p") + "  list peers",
 			cmdStyle.Render("  /quit, /q") + "  exit",
 			cmdStyle.Render("  /help, /h") + "  show help",
 			"",
 			helpStyle.Render("type anything to chat"),
 		}, "\n")
+
+	case "/connect":
+		if len(parts) < 2 {
+			m.output = errorStyle.Render("usage: /connect <host:port>")
+		} else if err := m.node.Connect(parts[1]); err != nil {
+			m.output = errorStyle.Render(err.Error())
+		} else {
+			m.output = fmt.Sprintf("connecting to %s...", parts[1])
+		}
 
 	case "/p", "/peers":
 		peers := m.node.Peers()
@@ -195,7 +216,7 @@ func (m model) View() string {
 		showMsgs = showMsgs[len(showMsgs)-chatHeight:]
 	}
 	for _, msg := range showMsgs {
-		t := time.Now().Format("15:04")
+		t := msg.Time.Format("15:04")
 		idStr := fmt.Sprintf("%04x", msg.From)
 		if msg.From == m.node.ID() {
 			chatLines = append(chatLines, chatTimeStyle.Render(t)+" "+chatYouStyle.Render("["+idStr+"]")+" "+msg.Content)
