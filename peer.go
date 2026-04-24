@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sort"
 	"sync"
 	"time"
 )
@@ -11,9 +12,10 @@ const (
 )
 
 type Peer struct {
-	ID       uint16
-	Addr     Addr
-	LastSeen time.Time
+	ID        uint16
+	Addr      Addr
+	FirstSeen time.Time
+	LastSeen  time.Time
 }
 
 func (p Peer) Key() string {
@@ -41,8 +43,16 @@ func (pm *PeerManager) AddOrUpdate(id uint16, addr Addr) bool {
 		existing.LastSeen = time.Now()
 		return false
 	}
-	pm.peers[key] = &Peer{ID: id, Addr: addr, LastSeen: time.Now()}
+	now := time.Now()
+	pm.peers[key] = &Peer{ID: id, Addr: addr, FirstSeen: now, LastSeen: now}
 	return true
+}
+
+func (pm *PeerManager) HasAddr(addr Addr) bool {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	_, ok := pm.peers[addr.String()]
+	return ok
 }
 
 func (pm *PeerManager) RemoveByAddr(addr Addr) {
@@ -58,6 +68,9 @@ func (pm *PeerManager) All() []Peer {
 	for _, p := range pm.peers {
 		peers = append(peers, *p)
 	}
+	sort.Slice(peers, func(i, j int) bool {
+		return peers[i].FirstSeen.Before(peers[j].FirstSeen)
+	})
 	return peers
 }
 

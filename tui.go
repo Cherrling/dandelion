@@ -137,8 +137,8 @@ func (m model) executeCommand(cmd string) (tea.Model, tea.Cmd) {
 		} else {
 			lines := []string{fmt.Sprintf("%d peers:", len(peers))}
 			for _, p := range peers {
-				lines = append(lines, fmt.Sprintf("  [%04x] %s  %s ago",
-					p.ID, p.Addr.String(), time.Since(p.LastSeen).Round(time.Second)))
+				lines = append(lines, fmt.Sprintf("  [%04x] %s  alive %s",
+					p.ID, p.Addr.String(), time.Since(p.FirstSeen).Round(time.Second)))
 			}
 			m.output = strings.Join(lines, "\n")
 		}
@@ -167,12 +167,12 @@ func (m model) View() string {
 		show = show[len(show)-10:]
 	}
 	for _, p := range show {
-		ago := time.Since(p.LastSeen).Round(time.Second)
+		alive := time.Since(p.FirstSeen).Round(time.Second)
 		idStr := fmt.Sprintf("%04x", p.ID)
 		if p.ID == 0 {
 			idStr = "????"
 		}
-		peerLines = append(peerLines, peerStyle.Render(fmt.Sprintf("[%s] %s  %s ago", idStr, p.Addr.String(), ago)))
+		peerLines = append(peerLines, peerStyle.Render(fmt.Sprintf("[%s] %s  alive %s", idStr, p.Addr.String(), alive)))
 	}
 	if len(peers) > 10 {
 		peerLines = append(peerLines, fmt.Sprintf("... and %d more", len(peers)-10))

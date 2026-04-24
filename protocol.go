@@ -177,14 +177,16 @@ func EncodeLeave(id uint16) []byte {
 }
 
 // EncodeChat encodes a CHAT message.
-func EncodeChat(senderID uint16, hops byte, content string) []byte {
-	size := 1 + 2 + 1 + 2 + len(content) // type + id + hops + len + content
+// Wire format: type(1) + sender_id(2) + msg_id(2) + hops(1) + content_len(2) + content
+func EncodeChat(senderID uint16, msgID uint16, hops byte, content string) []byte {
+	size := 1 + 2 + 2 + 1 + 2 + len(content)
 	buf := make([]byte, size)
 	buf[0] = MsgChat
 	binary.BigEndian.PutUint16(buf[1:], senderID)
-	buf[3] = hops
-	binary.BigEndian.PutUint16(buf[4:], uint16(len(content)))
-	copy(buf[6:], content)
+	binary.BigEndian.PutUint16(buf[3:], msgID)
+	buf[5] = hops
+	binary.BigEndian.PutUint16(buf[6:], uint16(len(content)))
+	copy(buf[8:], content)
 	return buf
 }
 

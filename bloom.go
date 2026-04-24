@@ -37,8 +37,8 @@ func (b *BloomFilterManager) stop() {
 	close(b.quit)
 }
 
-func (b *BloomFilterManager) hasRelayed(id uint16, content string) bool {
-	key := string(append([]byte{byte(id >> 8), byte(id & 0xff)}, content...))
+func (b *BloomFilterManager) hasRelayed(id uint16, msgID uint16) bool {
+	key := string([]byte{byte(id >> 8), byte(id & 0xff), byte(msgID >> 8), byte(msgID & 0xff)})
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	_, inCurrent := b.current[key]
@@ -46,8 +46,8 @@ func (b *BloomFilterManager) hasRelayed(id uint16, content string) bool {
 	return inCurrent || inPrevious
 }
 
-func (b *BloomFilterManager) markRelayed(id uint16, content string) {
-	key := string(append([]byte{byte(id >> 8), byte(id & 0xff)}, content...))
+func (b *BloomFilterManager) markRelayed(id uint16, msgID uint16) {
+	key := string([]byte{byte(id >> 8), byte(id & 0xff), byte(msgID >> 8), byte(msgID & 0xff)})
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.current[key] = time.Now()

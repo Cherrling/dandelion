@@ -19,16 +19,18 @@ type ChatMsg struct {
 }
 
 type Node struct {
-	id       uint16
-	port     uint16
-	conn     *net.UDPConn
-	peers    *PeerManager
-	quit     chan struct{}
-	onChange func()
+	id        uint16
+	port      uint16
+	conn      *net.UDPConn
+	peers     *PeerManager
+	quit      chan struct{}
+	onChange  func()
+	bootstrap Addr
 
 	chatMu   sync.Mutex
 	chatMsgs []ChatMsg
 	chatBlm  *BloomFilterManager
+	chatSeq  uint16
 }
 
 func NewNode(port uint16, onChange func()) (*Node, error) {
@@ -65,7 +67,9 @@ func (n *Node) ChatMessages() []ChatMsg {
 }
 
 func (n *Node) BroadcastChat(content string) {
-	msg := EncodeChat(n.id, 0, content)
+	n.chatSeq++
+	msgID := n.chatSeq
+	msg := EncodeChat(n.id, msgID, 0, content)
 
 	// Add to own chat
 	n.chatMu.Lock()
@@ -76,7 +80,7 @@ func (n *Node) BroadcastChat(content string) {
 	n.chatMu.Unlock()
 
 	// Mark as relayed so we don't echo it back
-	n.chatBlm.markRelayed(n.id, content)
+	n.chatBlm.markRelayed(n.id, msgID)
 
 	// Send to all peers
 	for _, p := range n.peers.All() {
@@ -90,14 +94,15 @@ func (n *Node) Start(bootstrap string) {
 		if err != nil {
 			log.Printf("invalid bootstrap address %q: %v", bootstrap, err)
 		} else {
-			msg := EncodeHello(n.id, n.port, nil)
-			n.sendTo(msg, addr)
+			n.bootstrap = addr
+			n.sendHello(addr)
 		}
 	}
 
 	go n.recvLoop()
 	go n.heartbeatLoop()
 	go n.cleanLoop()
+	go n.bootstrapLoop()
 }
 
 func (n *Node) Stop() {
@@ -201,27 +206,28 @@ func (n *Node) handleLeave(data []byte) bool {
 }
 
 func (n *Node) handleChat(data []byte, remote *net.UDPAddr) bool {
-	if len(data) < 6 {
+	if len(data) < 8 {
 		return false
 	}
 	senderID := binary.BigEndian.Uint16(data[1:3])
-	hops := data[3]
-	contentLen := binary.BigEndian.Uint16(data[4:6])
+	msgID := binary.BigEndian.Uint16(data[3:5])
+	hops := data[5]
+	contentLen := binary.BigEndian.Uint16(data[6:8])
 
-	if len(data) < int(6+contentLen) {
+	if len(data) < int(8+contentLen) {
 		return false
 	}
-	content := string(data[6 : 6+contentLen])
+	content := string(data[8 : 8+contentLen])
 
 	if senderID == n.id {
 		return false
 	}
 
 	// Dedup
-	if n.chatBlm.hasRelayed(senderID, content) {
+	if n.chatBlm.hasRelayed(senderID, msgID) {
 		return false
 	}
-	n.chatBlm.markRelayed(senderID, content)
+	n.chatBlm.markRelayed(senderID, msgID)
 
 	// Add to chat history
 	n.chatMu.Lock()
@@ -233,7 +239,7 @@ func (n *Node) handleChat(data []byte, remote *net.UDPAddr) bool {
 
 	// Relay
 	if hops < MaxRelayHops {
-		relay := EncodeChat(senderID, hops+1, content)
+		relay := EncodeChat(senderID, msgID, hops+1, content)
 		for _, p := range n.peers.All() {
 			if p.ID != senderID {
 				n.sendTo(relay, p.Addr)
@@ -274,6 +280,29 @@ func (n *Node) cleanLoop() {
 			}
 		}
 	}
+}
+
+func (n *Node) bootstrapLoop() {
+	if n.bootstrap.Type == 0 {
+		return
+	}
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-n.quit:
+			return
+		case <-ticker.C:
+			if !n.peers.HasAddr(n.bootstrap) {
+				n.sendHello(n.bootstrap)
+			}
+		}
+	}
+}
+
+func (n *Node) sendHello(addr Addr) {
+	msg := EncodeHello(n.id, n.port, n.peers.Addrs())
+	n.sendTo(msg, addr)
 }
 
 func (n *Node) sendTo(data []byte, addr Addr) {
