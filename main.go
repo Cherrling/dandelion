@@ -1,40 +1,35 @@
 package main
 
 import (
+	"flag"
 	"fmt"
-	"log"
 	"math/rand"
 	"os"
-	"strconv"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func main() {
 	rand.Seed(time.Now().UnixNano())
 
-	args := os.Args[1:]
+	port := flag.Int("port", 9000, "listen port")
+	bootstrap := flag.String("bootstrap", "", "bootstrap peer address (host:port)")
+	flag.Parse()
 
-	port := uint16(9000)
-	var bootstrap string
-
-	for _, arg := range args {
-		// Check if it's a port (just a number)
-		if p, err := strconv.ParseUint(arg, 10, 16); err == nil {
-			port = uint16(p)
-		} else {
-			bootstrap = arg
-		}
-	}
-
-	node, err := NewNode(port)
+	node, err := NewNode(uint16(*port), nil)
 	if err != nil {
-		log.Fatalf("failed to start node: %v", err)
+		fmt.Fprintf(os.Stderr, "failed to start node: %v\n", err)
+		os.Exit(1)
 	}
 
-	fmt.Printf("Node %04x listening on :%d\n", node.id, port)
-	if bootstrap != "" {
-		fmt.Printf("Bootstrapping via %s\n", bootstrap)
-	}
+	node.Start(*bootstrap)
+	defer node.Stop()
 
-	node.Run(bootstrap)
+	p := tea.NewProgram(newModel(node))
+
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
 }

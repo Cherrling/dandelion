@@ -18,7 +18,10 @@ const (
 const (
 	MsgHello = 0x01
 	MsgLeave = 0x02
+	MsgChat  = 0x03
 )
+
+const MaxRelayHops = 5
 
 // Addr is a SOCKS5-style address: type + addr + port.
 type Addr struct {
@@ -170,6 +173,18 @@ func EncodeLeave(id uint16) []byte {
 	buf := make([]byte, 3)
 	buf[0] = MsgLeave
 	binary.BigEndian.PutUint16(buf[1:], id)
+	return buf
+}
+
+// EncodeChat encodes a CHAT message.
+func EncodeChat(senderID uint16, hops byte, content string) []byte {
+	size := 1 + 2 + 1 + 2 + len(content) // type + id + hops + len + content
+	buf := make([]byte, size)
+	buf[0] = MsgChat
+	binary.BigEndian.PutUint16(buf[1:], senderID)
+	buf[3] = hops
+	binary.BigEndian.PutUint16(buf[4:], uint16(len(content)))
+	copy(buf[6:], content)
 	return buf
 }
 

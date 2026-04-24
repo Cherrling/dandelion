@@ -7,38 +7,84 @@ import (
 	"log"
 	"math/rand"
 	"net"
-	"os"
-	"os/signal"
+	"sync"
 	"time"
 )
 
 const heartbeatInterval = 5 * time.Second
 
-type Node struct {
-	id    uint16
-	port  uint16
-	conn  *net.UDPConn
-	peers *PeerManager
-	quit  chan struct{}
+type ChatMsg struct {
+	From    uint16
+	Content string
 }
 
-func NewNode(port uint16) (*Node, error) {
+type Node struct {
+	id       uint16
+	port     uint16
+	conn     *net.UDPConn
+	peers    *PeerManager
+	quit     chan struct{}
+	onChange func()
+
+	chatMu   sync.Mutex
+	chatMsgs []ChatMsg
+	chatBlm  *BloomFilterManager
+}
+
+func NewNode(port uint16, onChange func()) (*Node, error) {
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: int(port)})
 	if err != nil {
 		return nil, fmt.Errorf("listen: %w", err)
 	}
 	id := uint16(rand.Intn(65536))
 
+	blm := &BloomFilterManager{}
+	blm.start()
+
 	return &Node{
-		id:    id,
-		port:  port,
-		conn:  conn,
-		peers: NewPeerManager(),
-		quit:  make(chan struct{}),
+		id:       id,
+		port:     port,
+		conn:     conn,
+		peers:    NewPeerManager(),
+		quit:     make(chan struct{}),
+		onChange: onChange,
+		chatBlm:  blm,
 	}, nil
 }
 
-func (n *Node) Run(bootstrap string) {
+func (n *Node) ID() uint16    { return n.id }
+func (n *Node) Port() uint16  { return n.port }
+func (n *Node) Peers() []Peer { return n.peers.All() }
+
+func (n *Node) ChatMessages() []ChatMsg {
+	n.chatMu.Lock()
+	defer n.chatMu.Unlock()
+	msgs := make([]ChatMsg, len(n.chatMsgs))
+	copy(msgs, n.chatMsgs)
+	return msgs
+}
+
+func (n *Node) BroadcastChat(content string) {
+	msg := EncodeChat(n.id, 0, content)
+
+	// Add to own chat
+	n.chatMu.Lock()
+	n.chatMsgs = append(n.chatMsgs, ChatMsg{From: n.id, Content: content})
+	if len(n.chatMsgs) > 200 {
+		n.chatMsgs = n.chatMsgs[len(n.chatMsgs)-200:]
+	}
+	n.chatMu.Unlock()
+
+	// Mark as relayed so we don't echo it back
+	n.chatBlm.markRelayed(n.id, content)
+
+	// Send to all peers
+	for _, p := range n.peers.All() {
+		n.sendTo(msg, p.Addr)
+	}
+}
+
+func (n *Node) Start(bootstrap string) {
 	if bootstrap != "" {
 		addr, err := ResolveAddr(bootstrap)
 		if err != nil {
@@ -52,18 +98,15 @@ func (n *Node) Run(bootstrap string) {
 	go n.recvLoop()
 	go n.heartbeatLoop()
 	go n.cleanLoop()
-	go n.uiLoop()
+}
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	<-sig
-	log.Println("shutting down...")
-
+func (n *Node) Stop() {
 	leave := EncodeLeave(n.id)
 	for _, p := range n.peers.All() {
 		n.sendTo(leave, p.Addr)
 	}
 	close(n.quit)
+	n.chatBlm.stop()
 	n.conn.Close()
 }
 
@@ -83,25 +126,32 @@ func (n *Node) recvLoop() {
 			}
 			continue
 		}
-		n.handlePacket(buf[:nr], remote)
+		if n.handlePacket(buf[:nr], remote) {
+			if n.onChange != nil {
+				n.onChange()
+			}
+		}
 	}
 }
 
-func (n *Node) handlePacket(data []byte, remote *net.UDPAddr) {
+func (n *Node) handlePacket(data []byte, remote *net.UDPAddr) (changed bool) {
 	if len(data) < 1 {
-		return
+		return false
 	}
 	switch data[0] {
 	case MsgHello:
-		n.handleHello(data, remote)
+		return n.handleHello(data, remote)
 	case MsgLeave:
-		n.handleLeave(data)
+		return n.handleLeave(data)
+	case MsgChat:
+		return n.handleChat(data, remote)
 	}
+	return false
 }
 
-func (n *Node) handleHello(data []byte, remote *net.UDPAddr) {
+func (n *Node) handleHello(data []byte, remote *net.UDPAddr) bool {
 	if len(data) < 7 {
-		return
+		return false
 	}
 	id := binary.BigEndian.Uint16(data[1:3])
 	port := binary.BigEndian.Uint16(data[3:5])
@@ -110,37 +160,88 @@ func (n *Node) handleHello(data []byte, remote *net.UDPAddr) {
 	senderAddr := addrFromUDP(remote, port)
 
 	if id == n.id {
-		return
+		return false
 	}
 
-	n.peers.AddOrUpdate(id, senderAddr)
+	changed := n.peers.AddOrUpdate(id, senderAddr)
+
+	if changed {
+		msg := EncodeHello(n.id, n.port, n.peers.Addrs())
+		n.sendTo(msg, senderAddr)
+	}
 
 	r := bytes.NewReader(data[7:])
 	for i := uint16(0); i < cnt; i++ {
 		addr, err := DecodeAddr(r)
 		if err != nil {
-			return
+			return changed
 		}
 		key := addr.String()
 		if key != senderAddr.String() && !n.isSelf(addr) {
-			n.peers.AddOrUpdate(0, addr)
+			if n.peers.AddOrUpdate(0, addr) {
+				changed = true
+			}
 		}
 	}
+	return changed
 }
 
-func (n *Node) handleLeave(data []byte) {
+func (n *Node) handleLeave(data []byte) bool {
 	if len(data) < 3 {
-		return
+		return false
 	}
-	// We can't identify the peer by ID alone since we key by addr.
-	// The LEAVE message only carries ID, so we find and remove by ID.
 	id := binary.BigEndian.Uint16(data[1:3])
 	for _, p := range n.peers.All() {
 		if p.ID == id {
 			n.peers.RemoveByAddr(p.Addr)
-			break
+			return true
 		}
 	}
+	return false
+}
+
+func (n *Node) handleChat(data []byte, remote *net.UDPAddr) bool {
+	if len(data) < 6 {
+		return false
+	}
+	senderID := binary.BigEndian.Uint16(data[1:3])
+	hops := data[3]
+	contentLen := binary.BigEndian.Uint16(data[4:6])
+
+	if len(data) < int(6+contentLen) {
+		return false
+	}
+	content := string(data[6 : 6+contentLen])
+
+	if senderID == n.id {
+		return false
+	}
+
+	// Dedup
+	if n.chatBlm.hasRelayed(senderID, content) {
+		return false
+	}
+	n.chatBlm.markRelayed(senderID, content)
+
+	// Add to chat history
+	n.chatMu.Lock()
+	n.chatMsgs = append(n.chatMsgs, ChatMsg{From: senderID, Content: content})
+	if len(n.chatMsgs) > 200 {
+		n.chatMsgs = n.chatMsgs[len(n.chatMsgs)-200:]
+	}
+	n.chatMu.Unlock()
+
+	// Relay
+	if hops < MaxRelayHops {
+		relay := EncodeChat(senderID, hops+1, content)
+		for _, p := range n.peers.All() {
+			if p.ID != senderID {
+				n.sendTo(relay, p.Addr)
+			}
+		}
+	}
+
+	return true
 }
 
 func (n *Node) heartbeatLoop() {
@@ -168,29 +269,9 @@ func (n *Node) cleanLoop() {
 		case <-n.quit:
 			return
 		case <-ticker.C:
-			n.peers.Clean()
-		}
-	}
-}
-
-func (n *Node) uiLoop() {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-n.quit:
-			return
-		case <-ticker.C:
-			peers := n.peers.All()
-			fmt.Printf("\rPeers: %d ", len(peers))
-			for i, p := range peers {
-				if i > 4 {
-					fmt.Printf("...")
-					break
-				}
-				fmt.Printf("[%04x@%s] ", p.ID, p.Addr.String())
+			if n.peers.Clean() > 0 && n.onChange != nil {
+				n.onChange()
 			}
-			fmt.Print("  ")
 		}
 	}
 }
